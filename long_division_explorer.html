@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Long Division Family Explorer</title>
+
+    <!-- PWA Meta Tags & App Icon -->
+    <meta name="theme-color" content="#0ea5e9">
+    <meta name="description" content="A playful, step-by-step Long Division Explorer using the Family Trick.">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="apple-mobile-web-app-title" content="Division Family">
+    <link rel="manifest" href="./manifest.json" id="pwa-manifest-link">
+    <link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='24' fill='%230ea5e9'/%3E%3Ctext x='50' y='68' font-size='56' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold'%3E%C3%B7%3C/text%3E%3C/svg%3E">
+    <link rel="apple-touch-icon" href="./icon-192.png">
+    
+    <!-- React & Babel -->
+    <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+    <!-- Configure Babel to use the Classic JSX runtime to prevent 'import' errors -->
+    <script>
+        Babel.registerPreset('react-classic', {
+            presets: [
+                [Babel.availablePresets['react'], { runtime: 'classic' }]
+            ]
+        });
+    </script>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Fonts -->
+    <link href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@700&family=Nunito:wght@400;700;800;900&display=swap" rel="stylesheet">
+    
+    <style>
+        body { 
+            font-family: 'Nunito', sans-serif; 
+            background-color: #f0f9ff; 
+            background-image: radial-gradient(#bae6fd 2px, transparent 2px);
+            background-size: 30px 30px;
+        }
+        .math-font { 
+            font-family: 'Comic Neue', cursive; 
+        }
+        .math-grid { 
+            display: grid; 
+            grid-auto-rows: 3.5rem; 
+        }
+        .step-transition {
+            animation: slideIn 0.4s cubic-bezier(0.4, 0, 0.2, 1);
+        }
+        @keyframes slideIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        @keyframes confettiFall {
+            0% { transform: translateY(-20px) rotate(0deg); opacity: 1; }
+            100% { transform: translateY(420px) rotate(720deg); opacity: 0; }
+        }
+        .confetti-piece {
+            position: absolute;
+            top: 0;
+            width: 10px;
+            height: 14px;
+            border-radius: 3px;
+            animation: confettiFall 2.2s ease-out forwards;
+            pointer-events: none;
+        }
+        /* Custom scrollbar for explanations */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+    </style>
+</head>
+<body class="min-h-screen text-slate-800 p-4 md:p-8">
+    <div id="root"></div>
+
+    <!-- Apply our custom preset here, and NO data-type="module" -->
+    <script type="text/babel" data-presets="react-classic">
+        const { useState, useEffect, useRef } = React;
+
+        // --- SOUND EFFECTS (Offline-ready Web Audio API) ---
+        const SoundFX = {
+            ctx: null,
+            getCtx() {
+                if (!this.ctx && (window.AudioContext || window.webkitAudioContext)) {
+                    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+                }
+                if (this.ctx && this.ctx.state === 'suspended') {
+                    this.ctx.resume().catch(() => {});
+                }
+                return this.ctx;
+            },
+            playTone(freq, duration = 0.12, type = 'sine', delay = 0) {
+                try {
+                    const ctx = this.getCtx();
+                    if (!ctx) return;
+                    const osc = ctx.createOscillator();
+                    const gain = ctx.createGain();
+                    osc.type = type;
+                    osc.frequency.setValueAtTime(freq, ctx.currentTime + delay);
+                    gain.gain.setValueAtTime(0.12, ctx.currentTime + delay);
+                    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + delay + duration);
+                    osc.connect(gain);
+                    gain.connect(ctx.destination);
+                    osc.start(ctx.currentTime + delay);
+                    osc.stop(ctx.currentTime + delay + duration);
+                } catch (e) {}
+            },
+            pop() { this.playTone(440, 0.08, 'sine'); },
+            reveal() { this.playTone(523.25, 0.1, 'triangle'); this.playTone(659.25, 0.12, 'triangle', 0.07); },
+            win() {
+                [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => {
+                    this.playTone(f, 0.22, 'triangle', i * 0.09);
+                });
+            }
+        };
+
+        // --- SAFE STORAGE HELPERS ---
+        const loadStorage = (key, fallback) => {
+            try {
+                const raw = localStorage.getItem(key);
+                return raw ? JSON.parse(raw) : fallback;
+            } catch (e) { return fallback; }
+        };
+        const saveStorage = (key, val) => {
+            try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) {}
+        };
+
+        // Family Trick Data Mapping
+        const FAMILY = {
+            dad: { emoji: '🧔', name: 'Dad Divides', color: 'bg-blue-100 border-blue-400 text-blue-900', light: 'bg-blue-50' },
+            mom: { emoji: '👩', name: 'Mom Multiplies', color: 'bg-pink-100 border-pink-400 text-pink-900', light: 'bg-pink-50' },
+            sister: { emoji: '👧', name: 'Sister Subtracts', color: 'bg-purple-100 border-purple-400 text-purple-900', light: 'bg-purple-50' },
+            brother: { emoji: '👦', name: 'Brother Brings Down', color: 'bg-green-100 border-green-400 text-green-900', light: 'bg-green-50' },
+            rover: { emoji: '🐶', name: 'Rover Remainder', color: 'bg-orange-100 border-orange-400 text-orange-900', light: 'bg-orange-50' },
+        };
+
+        // --- CORE ALGORITHM: Generate all steps of the division ---
+        const generateSteps = (dividendStr, divisor) => {
+            let steps = [];
+            let currentDividendIndex = 0;
+            let currentTarget = "";
+            let quotientStr = "";
+            let rows = []; 
+
+            while (currentDividendIndex < dividendStr.length) {
+                // Form the target number
+                if (currentTarget === "" || currentTarget === "0") {
+                    currentTarget = dividendStr[currentDividendIndex];
+                } else {
+                    currentTarget += dividendStr[currentDividendIndex];
+                }
+
+                // Standard Kid Rule: Keep grabbing digits for the very first step until the target is big enough
+                while (quotientStr.trim() === "" && parseInt(currentTarget) < divisor && currentDividendIndex < dividendStr.length - 1) {
+                    quotientStr += " "; // Pad quotient for visual alignment
+                    currentDividendIndex++;
+                    currentTarget += dividendStr[currentDividendIndex];
+                }
+
+                const targetNum = parseInt(currentTarget);
+                
+                // STEP 1: DIVIDE (Dad) - ASK
+                steps.push({
+                    action: 'divide_ask',
+                    family: 'dad',
+                    text: `How many times does ${divisor} fit into ${targetNum}?\n\n(Think about it, then click Reveal!)`,
+                    state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex }
+                });
+
+                let qDigit = Math.floor(targetNum / divisor);
+                let product = qDigit * divisor;
+                let difference = targetNum - product;
+
+                quotientStr += qDigit.toString();
+
+                // STEP 1: DIVIDE (Dad) - ANSWER
+                steps.push({
+                    action: 'divide_answer',
+                    family: 'dad',
+                    text: `${divisor} × ${qDigit} = ${product}. \nIt fits ${qDigit} times! \n\nWrite **${qDigit}** on the roof.`,
+                    state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex }
+                });
+
+                // STEP 2: MULTIPLY (Mom) - ASK
+                steps.push({
+                    action: 'multiply_ask',
+                    family: 'mom',
+                    text: `Multiply the new number on the roof by the divisor outside the house.\n\n${qDigit} × ${divisor} = ?`,
+                    state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex }
+                });
+
+                let newProductRow = { type: 'product', val: product.toString(), endCol: currentDividendIndex };
+                rows.push(newProductRow);
+                
+                // STEP 2: MULTIPLY (Mom) - ANSWER
+                steps.push({
+                    action: 'multiply_answer',
+                    family: 'mom',
+                    text: `It's ${product}!\n\nWrite **${product}** underneath ${targetNum}.`,
+                    state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex }
+                });
+
+                // STEP 3: SUBTRACT (Sister) - ASK
+                steps.push({
+                    action: 'subtract_ask',
+                    family: 'sister',
+                    text: `Find the difference!\n\n${targetNum} - ${product} = ?`,
+                    state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex }
+                });
+
+                let newDiffRow = { type: 'difference', val: difference.toString(), endCol: currentDividendIndex };
+                rows.push(newDiffRow);
+                
+                // STEP 3: SUBTRACT (Sister) - ANSWER
+                steps.push({
+                    action: 'subtract_answer',
+                    family: 'sister',
+                    text: `The difference is ${difference}.\n\nWrite **${difference}** underneath the line.`,
+                    state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex }
+                });
+
+                currentTarget = difference.toString();
+
+                // STEP 4: BRING DOWN (Brother)
+                currentDividendIndex++;
+                if (currentDividendIndex < dividendStr.length) {
+                    let nextDigit = dividendStr[currentDividendIndex];
+                    
+                    // STEP 4: BRING DOWN - ASK
+                    steps.push({
+                        action: 'bring_down_ask',
+                        family: 'brother',
+                        text: `Are there any more numbers in the house to bring down?\n\nWhat is the next digit?`,
+                        state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex } 
+                    });
+
+                    // Update the last row visually to show the brought down digit
+                    let updatedRows = [...rows];
+                    updatedRows[updatedRows.length - 1] = { ...updatedRows[updatedRows.length - 1], broughtDown: nextDigit };
+                    rows = updatedRows;
+
+                    let visualNextTarget = currentTarget === "0" ? nextDigit : currentTarget + nextDigit;
+
+                    // STEP 4: BRING DOWN - ANSWER
+                    steps.push({
+                        action: 'bring_down_answer',
+                        family: 'brother',
+                        text: `Yes! Bring down the **${nextDigit}**.\n\nNow our new target number is **${visualNextTarget}**.`,
+                        state: { quotient: quotientStr, rows: [...rows], activeCol: currentDividendIndex, arrowCol: currentDividendIndex }
+                    });
+                } else {
+                    // STEP 5: REPEAT / REMAINDER (Rover) - ASK
+                    steps.push({
+                        action: 'rover_ask',
+                        family: 'rover',
+                        text: `Are there any more numbers to bring down?\n\nWhat is our final remainder?`,
+                        state: { quotient: quotientStr, rows: [...rows], isDone: false }
+                    });
+
+                    // STEP 5: REPEAT / REMAINDER (Rover) - ANSWER
+                    steps.push({
+                        action: 'rover_answer',
+                        family: 'rover',
+                        text: `There are no more numbers!\n\nOur remainder is **${difference}**.\n\nFinal Answer:\n**${quotientStr.trim()}** with a remainder of **${difference}**! 🎉`,
+                        state: { quotient: quotientStr, rows: [...rows], isDone: true }
+                    });
+                }
+            }
+            return steps;
+        };
+
+        const App = () => {
+            const [dividend, setDividend] = useState('1250');
+            const [divisor, setDivisor] = useState('25');
+            const [steps, setSteps] = useState([]);
+            const [currentStepIndex, setCurrentStepIndex] = useState(-1);
+            const [error, setError] = useState('');
+            const [isGuideVisible, setIsGuideVisible] = useState(false);
+
+            // PWA & Kid Progress State
+            const [stars, setStars] = useState(() => loadStorage('ldf_stars', 0));
+            const [history, setHistory] = useState(() => loadStorage('ldf_history', []));
+            const [soundEnabled, setSoundEnabled] = useState(() => loadStorage('ldf_sound', true));
+            const [showTrophies, setShowTrophies] = useState(false);
+            const [solvedCurrent, setSolvedCurrent] = useState(false);
+            const [installPrompt, setInstallPrompt] = useState(null);
+            const [isOffline, setIsOffline] = useState(!navigator.onLine);
+            const [toast, setToast] = useState('');
+
+            const showToast = (msg) => {
+                setToast(msg);
+                setTimeout(() => setToast(''), 3000);
+            };
+
+            // Register Service Worker (when hosted on HTTPS/GitHub Pages) & PWA Listeners
+            useEffect(() => {
+                if ('serviceWorker' in navigator && window.location.protocol.startsWith('http')) {
+                    navigator.serviceWorker.register('./sw.js').catch(() => {});
+                }
+
+                const handleBeforeInstall = (e) => {
+                    e.preventDefault();
+                    setInstallPrompt(e);
+                };
+                const handleOnline = () => setIsOffline(false);
+                const handleOffline = () => setIsOffline(true);
+
+                window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+                window.addEventListener('online', handleOnline);
+                window.addEventListener('offline', handleOffline);
+
+                return () => {
+                    window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+                    window.removeEventListener('online', handleOnline);
+                    window.removeEventListener('offline', handleOffline);
+                };
+            }, []);
+
+            // Persist Sound & Progress
+            useEffect(() => { saveStorage('ldf_sound', soundEnabled); }, [soundEnabled]);
+            useEffect(() => { saveStorage('ldf_stars', stars); }, [stars]);
+            useEffect(() => { saveStorage('ldf_history', history); }, [history]);
+
+            // Award star once when finishing a problem
+            useEffect(() => {
+                if (steps.length > 0 && currentStepIndex === steps.length - 1 && !solvedCurrent) {
+                    setSolvedCurrent(true);
+                    setStars(prev => prev + 1);
+                    const q = Math.floor(parseInt(dividend) / parseInt(divisor));
+                    const r = parseInt(dividend) % parseInt(divisor);
+                    const entry = {
+                        id: Date.now(),
+                        problem: `${dividend} ÷ ${divisor}`,
+                        answer: r === 0 ? `${q}` : `${q} R${r}`
+                    };
+                    setHistory(prev => [entry, ...prev].slice(0, 10));
+                    if (soundEnabled) SoundFX.win();
+                }
+            }, [currentStepIndex, steps.length, solvedCurrent]);
+
+            const handleInstall = async () => {
+                if (!installPrompt) return;
+                installPrompt.prompt();
+                const { outcome } = await installPrompt.userChoice;
+                if (outcome === 'accepted') {
+                    setInstallPrompt(null);
+                    showToast('App installed! Check your home screen! 🎉');
+                }
+            };
+
+            const handleShare = async () => {
+                const shareData = {
+                    title: 'Long Division Family Explorer',
+                    text: 'Practice long division step-by-step with the Family Trick!',
+                    url: window.location.href
+                };
+                if (navigator.share && window.location.protocol.startsWith('http')) {
+                    try {
+                        await navigator.share(shareData);
+                        return;
+                    } catch (e) {}
+                }
+                // Fallback copy-to-clipboard using execCommand
+                try {
+                    const temp = document.createElement('textarea');
+                    temp.value = window.location.href;
+                    document.body.appendChild(temp);
+                    temp.select();
+                    document.execCommand('copy');
+                    document.body.removeChild(temp);
+                    showToast('Link copied! Ready to paste in WhatsApp! 📋');
+                } catch (e) {
+                    showToast('Share the page URL from your browser!');
+                }
+            };
+
+            const generateRandom = (level) => {
+                let d1, d2;
+                if (level === 'easy') {
+                    d2 = Math.floor(Math.random() * 7) + 2; // 2-8
+                    d1 = Math.floor(Math.random() * 80) + 15; // 15-94
+                } else if (level === 'medium') {
+                    d2 = Math.floor(Math.random() * 8) + 2; // 2-9
+                    d1 = Math.floor(Math.random() * 850) + 120; // 120-969
+                } else if (level === 'challenge') {
+                    d2 = Math.floor(Math.random() * 35) + 12; // 12-46
+                    d1 = Math.floor(Math.random() * 2500) + 400; // 400-2899
+                } else {
+                    d2 = Math.floor(Math.random() * 400) + 105; // 105-504
+                    d1 = Math.floor(Math.random() * 15000) + 1200; // 1200-16199
+                }
+                setDividend(d1.toString());
+                setDivisor(d2.toString());
+                setError('');
+                if (soundEnabled) SoundFX.pop();
+            };
+
+            const handleStart = () => {
+                const divd = parseInt(dividend, 10);
+                const divs = parseInt(divisor, 10);
+                
+                if (isNaN(divd) || isNaN(divs)) {
+                    setError("Oops! Please enter real numbers."); return;
+                }
+                if (divd < 0 || divs < 0) {
+                    setError("Let's stick to positive numbers! ✨"); return;
+                }
+                if (divs === 0) {
+                    setError("You can't divide by zero! That breaks the universe! 🌌"); return;
+                }
+                const cleanDivd = divd.toString();
+                const cleanDivs = divs.toString();
+                if (cleanDivd.length > 5 || cleanDivs.length > 3) {
+                    setError("Let's stick to max 5 digits divided by up to 3 digits for now!"); return;
+                }
+
+                setDividend(cleanDivd);
+                setDivisor(cleanDivs);
+                setError('');
+                try {
+                    const newSteps = generateSteps(cleanDivd, divs);
+                    setSteps(newSteps);
+                    setCurrentStepIndex(0);
+                    setSolvedCurrent(false);
+                    if (soundEnabled) SoundFX.pop();
+                } catch (e) {
+                    setError("Something went wrong calculating the steps. Try a different number!");
+                }
+            };
+
+            const nextStep = () => {
+                if (currentStepIndex < steps.length - 1) {
+                    const nextIdx = currentStepIndex + 1;
+                    setCurrentStepIndex(nextIdx);
+                    if (soundEnabled && nextIdx < steps.length - 1) {
+                        steps[nextIdx].action.endsWith('_answer') ? SoundFX.reveal() : SoundFX.pop();
+                    }
+                }
+            };
+
+            const prevStep = () => {
+                if (currentStepIndex > 0) {
+                    setCurrentStepIndex(prev => prev - 1);
+                    if (soundEnabled) SoundFX.pop();
+                }
+            };
+
+            const reset = () => {
+                setSteps([]);
+                setCurrentStepIndex(-1);
+                setSolvedCurrent(false);
+                if (soundEnabled) SoundFX.pop();
+            };
+
+            return (
+                <div className="max-w-5xl mx-auto flex flex-col gap-6">
+                    
+                    {/* Toast Notification */}
+                    {toast && (
+                        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-50 bg-slate-900 text-white font-bold px-6 py-3 rounded-full shadow-xl step-transition">
+                            {toast}
+                        </div>
+                    )}
+
+                    {/* Top Utility Bar (PWA Status, Stars, Sound, Install, Share) */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+                        <div className="flex items-center gap-2">
+                            <button
+                                onClick={() => setShowTrophies(!showTrophies)}
+                                className="bg-amber-100 hover:bg-amber-200 border-2 border-amber-300 text-amber-900 font-black px-4 py-1.5 rounded-full text-sm sm:text-base transition-transform active:scale-95 flex items-center gap-1.5"
+                            >
+                                ⭐ {stars} {stars === 1 ? 'Star' : 'Stars'}
+                            </button>
+                            {isOffline && (
+                                <span className="bg-slate-200 text-slate-700 font-bold px-3 py-1 rounded-full text-xs">
+                                    📡 Offline Mode
+                                </span>
+                            )}
+                        </div>
+
+                        <div className="flex items-center gap-2">
+                            <button
+                                onClick={() => setSoundEnabled(!soundEnabled)}
+                                className="bg-white hover:bg-sky-50 border-2 border-sky-200 text-slate-700 font-bold px-3 py-1.5 rounded-full text-sm transition-transform active:scale-95"
+                                title={soundEnabled ? 'Mute sounds' : 'Enable sounds'}
+                            >
+                                {soundEnabled ? '🔊 Sound On' : '🔇 Muted'}
+                            </button>
+                            {installPrompt && (
+                                <button
+                                    onClick={handleInstall}
+                                    className="bg-emerald-500 hover:bg-emerald-600 text-white font-bold px-4 py-1.5 rounded-full text-sm shadow-sm transition-transform active:scale-95"
+                                >
+                                    📲 Install App
+                                </button>
+                            )}
+                            <button
+                                onClick={handleShare}
+                                className="bg-sky-100 hover:bg-sky-200 border-2 border-sky-300 text-sky-900 font-bold px-3 py-1.5 rounded-full text-sm transition-transform active:scale-95"
+                            >
+                                🔗 Share
+                            </button>
+                        </div>
+                    </div>
+
+                    {/* Expandable Trophy Shelf */}
+                    {showTrophies && (
+                        <div className="bg-amber-50 border-2 border-amber-200 rounded-3xl p-5 step-transition">
+                            <div className="flex items-center justify-between mb-3">
+                                <h3 className="text-lg font-black text-amber-900">🏆 Recent Problems Solved</h3>
+                                <button onClick={() => setShowTrophies(false)} className="text-amber-700 font-bold text-sm hover:underline">Close</button>
+                            </div>
+                            {history.length === 0 ? (
+                                <p className="text-amber-800 text-sm font-medium">Finish your first division problem to earn a star!</p>
+                            ) : (
+                                <div className="flex flex-wrap gap-2">
+                                    {history.map(item => (
+                                        <span key={item.id} className="bg-white border border-amber-200 px-3 py-1.5 rounded-xl text-sm font-bold text-slate-700 shadow-sm">
+                                            {item.problem} = <span className="text-emerald-600">{item.answer}</span>
+                                        </span>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
+                    )}
+
+                    {/* Header & Controls */}
+                    <header className="bg-white rounded-3xl p-6 shadow-sm border-2 border-sky-100 flex flex-col gap-5">
+                        <div className="flex flex-col md:flex-row items-center justify-between gap-6">
+                            <div className="text-center md:text-left">
+                                <h1 className="text-3xl font-black text-sky-800 mb-1">Long Division Family</h1>
+                                <p className="text-sky-600 font-semibold">Learn step-by-step with the family trick!</p>
+                            </div>
+
+                            {steps.length === 0 ? (
+                                <div className="flex flex-col sm:flex-row items-center gap-4">
+                                    <div className="flex items-center gap-2">
+                                        <input 
+                                            type="number" 
+                                            min="1"
+                                            value={dividend} 
+                                            onChange={(e) => setDividend(e.target.value.replace(/\D/g, '').substring(0, 5))}
+                                            className="w-36 text-3xl font-bold text-center border-4 border-sky-200 rounded-2xl p-2 focus:outline-none focus:border-sky-400 bg-sky-50"
+                                            placeholder="1250"
+                                        />
+                                        <span className="text-3xl font-black text-slate-400">÷</span>
+                                        <input 
+                                            type="number" 
+                                            min="1"
+                                            value={divisor} 
+                                            onChange={(e) => setDivisor(e.target.value.replace(/\D/g, '').substring(0, 3))}
+                                            className="w-24 text-3xl font-bold text-center border-4 border-sky-200 rounded-2xl p-2 focus:outline-none focus:border-sky-400 bg-sky-50"
+                                            placeholder="125"
+                                        />
+                                    </div>
+                                    <button 
+                                        onClick={handleStart}
+                                        className="bg-sky-500 hover:bg-sky-600 text-white font-bold text-xl px-6 py-3 rounded-2xl shadow-md transition-transform active:scale-95"
+                                    >
+                                        Start Magic! ✨
+                                    </button>
+                                </div>
+                            ) : (
+                                <div className="flex items-center gap-3">
+                                    <button 
+                                        onClick={reset}
+                                        className="bg-slate-200 hover:bg-slate-300 text-slate-700 font-bold px-5 py-2.5 rounded-xl transition-colors"
+                                    >
+                                        New Problem
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+
+                        {/* Quick Random Problem Presets */}
+                        {steps.length === 0 && (
+                            <div className="pt-4 border-t-2 border-sky-50 flex flex-wrap items-center justify-center md:justify-start gap-2">
+                                <span className="text-sm font-extrabold text-slate-500 mr-1">🎲 Need a problem?</span>
+                                <button onClick={() => generateRandom('easy')} className="bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-bold text-sm px-3.5 py-1.5 rounded-xl transition-transform active:scale-95">
+                                    🌱 Easy (2÷1)
+                                </button>
+                                <button onClick={() => generateRandom('medium')} className="bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 font-bold text-sm px-3.5 py-1.5 rounded-xl transition-transform active:scale-95">
+                                    🚀 Medium (3÷1)
+                                </button>
+                                <button onClick={() => generateRandom('challenge')} className="bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-800 font-bold text-sm px-3.5 py-1.5 rounded-xl transition-transform active:scale-95">
+                                    🏆 Challenge (4÷2)
+                                </button>
+                                <button onClick={() => generateRandom('super')} className="bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 font-bold text-sm px-3.5 py-1.5 rounded-xl transition-transform active:scale-95">
+                                    🔥 Super (5÷3)
+                                </button>
+                            </div>
+                        )}
+                    </header>
+
+                    {error && (
+                        <div className="bg-red-100 border-l-4 border-red-500 text-red-700 p-4 rounded-r-xl font-bold">
+                            {error}
+                        </div>
+                    )}
+
+                    {/* Main Interaction Area */}
+                    {steps.length > 0 && (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
+                            
+                            {/* Visual Math Grid Area */}
+                            <div className="bg-white rounded-3xl p-8 shadow-sm border-2 border-slate-100 flex flex-col items-center justify-center min-h-[500px] relative">
+                                {steps[currentStepIndex].state.isDone && <ConfettiBurst />}
+                                <div className="w-full overflow-x-auto py-2">
+                                    <MathGrid 
+                                        dividend={dividend} 
+                                        divisor={divisor} 
+                                        stepState={steps[currentStepIndex].state} 
+                                    />
+                                </div>
+                            </div>
+
+                            {/* Kid-Friendly Explanation Area */}
+                            <div className="flex flex-col gap-4">
+                                <div className="bg-white rounded-3xl shadow-sm border-2 border-slate-100 overflow-hidden flex flex-col h-[500px]">
+                                    
+                                    {/* Progress Bar */}
+                                    <div className="bg-slate-100 h-2 w-full">
+                                        <div 
+                                            className="h-full bg-green-400 transition-all duration-300"
+                                            style={{ width: `${((currentStepIndex + 1) / steps.length) * 100}%` }}
+                                        ></div>
+                                    </div>
+
+                                    <div className="p-6 md:p-8 flex-grow flex flex-col">
+                                        <ExplanationBox 
+                                            stepData={steps[currentStepIndex]} 
+                                            stepIndex={currentStepIndex} 
+                                        />
+                                        
+                                        <div className="mt-auto pt-6 flex items-center justify-between gap-4 border-t-2 border-slate-100">
+                                            <button 
+                                                onClick={prevStep}
+                                                disabled={currentStepIndex === 0}
+                                                className={`flex-1 font-bold text-lg py-4 rounded-2xl transition-all ${currentStepIndex === 0 ? 'bg-slate-100 text-slate-400 cursor-not-allowed' : 'bg-slate-200 hover:bg-slate-300 text-slate-700 active:scale-95'}`}
+                                            >
+                                                ⬅️ Back
+                                            </button>
+                                            <button 
+                                                onClick={nextStep}
+                                                disabled={currentStepIndex === steps.length - 1}
+                                                className={`flex-1 font-bold text-lg py-4 rounded-2xl transition-all shadow-md ${
+                                                    currentStepIndex === steps.length - 1 ? 'bg-green-100 text-green-400 cursor-not-allowed shadow-none' : 
+                                                    (steps[currentStepIndex].action.endsWith('_ask') ? 'bg-yellow-400 hover:bg-yellow-500 text-yellow-900 active:scale-95' : 'bg-green-500 hover:bg-green-600 text-white active:scale-95')
+                                                }`}
+                                            >
+                                                {currentStepIndex === steps.length - 1 ? 'Done! 🎉' : 
+                                                (steps[currentStepIndex].action.endsWith('_ask') ? 'Reveal Answer 👀' : 'Next Step ➡️')}
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                        </div>
+                    )}
+
+                    {/* Guide Me Section */}
+                    <div className="flex flex-col items-center gap-4 mt-8 pb-12">
+                        <button 
+                            onClick={() => setIsGuideVisible(!isGuideVisible)}
+                            className="bg-indigo-500 hover:bg-indigo-600 text-white font-bold text-xl px-8 py-3 rounded-full shadow-md transition-transform active:scale-95 flex items-center gap-2"
+                        >
+                            {isGuideVisible ? 'Hide Guide 📖' : 'Guide Me 📖'}
+                        </button>
+
+                        {isGuideVisible && (
+                            <div className="bg-white rounded-3xl p-6 md:p-10 shadow-sm border-2 border-indigo-100 max-w-4xl w-full text-left step-transition">
+                                <h2 className="text-3xl font-black text-indigo-800 mb-4">How to do Long Division!</h2>
+                                <p className="text-xl text-slate-700 mb-6">Learning long division is like solving a fun puzzle. To solve it, all you have to do is remember your family!</p>
+                                
+                                <div className="bg-indigo-50 p-6 rounded-2xl mb-8 border-2 border-indigo-100">
+                                    <p className="font-bold text-xl text-indigo-900 mb-4">Here is the secret trick. Just remember this question: <br/><span className="text-indigo-600">"Does McDonald's Serve Burgers?"</span> or use the Family Trick:</p>
+                                    <ul className="text-xl space-y-3 font-medium text-slate-800">
+                                        <li className="flex items-center gap-3"><span className="text-3xl">🧔</span> <strong>Dad</strong> = Divide</li>
+                                        <li className="flex items-center gap-3"><span className="text-3xl">👩</span> <strong>Mom</strong> = Multiply</li>
+                                        <li className="flex items-center gap-3"><span className="text-3xl">👧</span> <strong>Sister</strong> = Subtract</li>
+                                        <li className="flex items-center gap-3"><span className="text-3xl">👦</span> <strong>Brother</strong> = Bring Down</li>
+                                        <li className="flex items-center gap-3"><span className="text-3xl">🐶</span> <strong>Rover</strong> = Repeat (or Remainder)</li>
+                                    </ul>
+                                    <p className="mt-4 text-lg text-indigo-800 italic">Whenever you get stuck, just go through the family members in order!</p>
+                                </div>
+
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+                                    <div>
+                                        <h3 className="text-2xl font-bold text-slate-800 mb-4">🏠 The Division House</h3>
+                                        <p className="mb-4 text-lg">Before we start, let's learn where the numbers live:</p>
+                                        <ul className="list-disc pl-6 mb-6 space-y-3 text-lg text-slate-700">
+                                            <li><strong>The Dividend:</strong> The big number getting chopped up. It lives <em>inside</em> the house.</li>
+                                            <li><strong>The Divisor:</strong> The number doing the chopping. It lives <em>outside</em> the house.</li>
+                                            <li><strong>The Quotient:</strong> The answer! It sits on the <em>roof</em> of the house.</li>
+                                        </ul>
+                                    </div>
+
+                                    <div className="bg-slate-50 p-6 rounded-2xl border-2 border-slate-200">
+                                        <h3 className="text-2xl font-bold text-slate-800 mb-4">🚀 Let's Try an Example together!</h3>
+                                        <p className="mb-6 text-lg text-slate-700">
+                                            <strong>Problem:</strong> We have 75 pieces of candy, and we want to share them with 3 friends.<br/>
+                                            <strong>Math:</strong> 75 ÷ 3 <br/>
+                                            <span className="italic text-sm">(75 is inside the house, 3 is outside the house)</span>
+                                        </p>
+
+                                        <div className="space-y-5 text-slate-700 text-lg">
+                                            <div>
+                                                <p className="font-bold text-blue-700">Step 1: 🧔 Dad says "DIVIDE"</p>
+                                                <p>Look at the outside number (3) and the first inside number (7).<br/>
+                                                Ask: "How many times can 3 fit into 7 without going over?"<br/>
+                                                Count by 3s: 3, 6, 9... Uh oh, 9 is too big! So it only fits 2 times.<br/>
+                                                Write the 2 on the roof (above the 7).</p>
+                                            </div>
+
+                                            <div>
+                                                <p className="font-bold text-pink-700">Step 2: 👩 Mom says "MULTIPLY"</p>
+                                                <p>Multiply the number you just put on the roof (2) by the outside number (3).<br/>
+                                                2 x 3 = 6.<br/>
+                                                Write the 6 right below the 7.</p>
+                                            </div>
+
+                                            <div>
+                                                <p className="font-bold text-purple-700">Step 3: 👧 Sister says "SUBTRACT"</p>
+                                                <p>Draw a line under the 6 and subtract it from the 7.<br/>
+                                                7 - 6 = 1.<br/>
+                                                Write the 1 down. <br/><em className="text-sm">(Tip: This number must ALWAYS be smaller than the outside number. 1 is smaller than 3, so we are good!)</em></p>
+                                            </div>
+
+                                            <div>
+                                                <p className="font-bold text-green-700">Step 4: 👦 Brother says "BRING DOWN"</p>
+                                                <p>Look at the next number inside the house. It's a 5.<br/>
+                                                Draw a little arrow and bring the 5 down to sit right next to the 1.<br/>
+                                                Now your new number is 15.</p>
+                                            </div>
+
+                                            <div>
+                                                <p className="font-bold text-orange-700">Step 5: 🐶 Rover says "REPEAT!"</p>
+                                                <p>Start back at the top with Dad (Divide)!<br/>
+                                                <strong>Divide:</strong> How many times does 3 fit into our new number, 15? (Count: 3, 6, 9, 12, 15... exactly 5 times!) Write the 5 on the roof next to the 2.<br/>
+                                                <strong>Multiply:</strong> 5 x 3 = 15. Write 15 underneath the other 15.<br/>
+                                                <strong>Subtract:</strong> 15 - 15 = 0.<br/>
+                                                <strong>Bring Down:</strong> There are no more numbers to bring down!</p>
+                                            </div>
+                                        </div>
+                                        
+                                        <div className="mt-8 pt-6 border-t-2 border-slate-200 text-center text-3xl font-black text-green-600">
+                                            🎉 YOU DID IT! 🎉<br/>
+                                            <span className="text-xl text-slate-700 font-bold block mt-2">Look at the roof! The answer (Quotient) is 25.<br/><span className="text-lg font-normal">(75 ÷ 3 = 25)</span></span>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                </div>
+            );
+        };
+
+        // --- SUB-COMPONENTS ---
+
+        const ConfettiBurst = () => {
+            const colors = ['#f43f5e', '#3b82f6', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899'];
+            const pieces = Array.from({ length: 28 }, (_, i) => ({
+                id: i,
+                left: `${(i * 3.7) % 100}%`,
+                delay: `${(i % 7) * 0.08}s`,
+                color: colors[i % colors.length]
+            }));
+            return (
+                <div className="absolute inset-0 pointer-events-none overflow-hidden z-10">
+                    {pieces.map(p => (
+                        <div
+                            key={p.id}
+                            className="confetti-piece"
+                            style={{ left: p.left, animationDelay: p.delay, backgroundColor: p.color }}
+                        />
+                    ))}
+                </div>
+            );
+        };
+
+        const ExplanationBox = ({ stepData, stepIndex }) => {
+            const family = FAMILY[stepData.family];
+            
+            // Highlight text wrapped in ** **
+            const formatText = (text) => {
+                const parts = text.split(/(\*\*.*?\*\*)/g);
+                return parts.map((part, i) => {
+                    if (part.startsWith('**') && part.endsWith('**')) {
+                        return <span key={`bold-${i}`} className="font-black text-2xl px-1 text-slate-900 bg-white rounded shadow-sm">{part.slice(2, -2)}</span>;
+                    }
+                    return <span key={`text-${i}`}>{part}</span>;
+                });
+            };
+
+            // Using stepIndex + action guarantees a unique key to trigger the animation perfectly
+            return (
+                <div key={`${stepIndex}-${stepData.action}`} className={`step-transition flex-grow flex flex-col rounded-2xl border-4 p-6 ${family.color}`}>
+                    <div className="flex items-center gap-4 mb-4 pb-4 border-b-2 border-current opacity-80">
+                        <span className="text-6xl filter drop-shadow-md">{family.emoji}</span>
+                        <h2 className="text-3xl font-black tracking-wide">{family.name}</h2>
+                    </div>
+                    <p className="text-xl leading-relaxed whitespace-pre-line font-medium opacity-90">
+                        {formatText(stepData.text)}
+                    </p>
+                </div>
+            );
+        };
+
+        const MathGrid = ({ dividend, divisor, stepState }) => {
+            if (!stepState) return null;
+
+            const { quotient, rows, activeCol, arrowCol, isDone } = stepState;
+            const divChars = dividend.toString().split('');
+            const divisorChars = divisor.toString().split('');
+            const START_COL = divisorChars.length + 2; // Dynamic starting column based on divisor length
+            const totalCols = START_COL + divChars.length + 1;
+            const isWide = totalCols > 9;
+            const cellSize = isWide ? '2.75rem' : '3.5rem';
+            const textClass = isWide ? 'text-3xl' : 'text-4xl';
+
+            // Helper to render individual boxes cleanly
+            const renderBox = (char, rowIdx, colIdx, customClasses = "", isAnim = false) => (
+                <div 
+                    key={`r${rowIdx}c${colIdx}`} 
+                    className={`flex items-center justify-center ${textClass} math-font ${customClasses} ${isAnim ? 'step-transition' : ''}`} 
+                    style={{ gridRow: rowIdx, gridColumn: colIdx }}
+                >
+                    {char}
+                </div>
+            );
+
+            return (
+                <div 
+                    className={`math-grid relative mx-auto w-fit ${isDone ? 'scale-105 transition-transform duration-500' : ''}`}
+                    style={{ gridTemplateColumns: `repeat(${totalCols}, ${cellSize})`, gridAutoRows: cellSize }}
+                >
+                    
+                    {/* Row 1: Quotient (The Roof) */}
+                    {quotient.split('').map((char, i) =>
+                        renderBox(char, 1, START_COL + i, char !== ' ' ? 'text-pink-600 font-black bg-pink-50 rounded-t-xl border-b-4 border-transparent' : '', true)
+                    )}
+
+                    {/* Row 2: Divisor & Bracket & Dividend */}
+                    {divisorChars.map((char, i) => 
+                        renderBox(char, 2, START_COL - divisorChars.length + i, 'text-blue-600 font-black')
+                    )}
+                    {divChars.map((char, i) => {
+                        let classes = "border-t-4 border-slate-800 ";
+                        if (i === 0) classes += "border-l-4 rounded-tl-xl pl-1 "; // Creates the bracket ')'
+                        if (i === activeCol) classes += "bg-yellow-200 text-slate-900 rounded shadow-inner "; // Highlight active target
+                        else classes += "text-slate-700 ";
+                        return renderBox(char, 2, START_COL + i, classes);
+                    })}
+
+                    {/* Dynamic Working Rows */}
+                    {rows.map((row, rIndex) => {
+                        const gridRow = rIndex + 3; // Starts rendering below dividend
+                        const els = [];
+                        const valChars = row.val.split('');
+
+                        valChars.forEach((char, cIndex) => {
+                            // Align digits to their proper place value under the dividend
+                            const targetCol = START_COL + row.endCol - (valChars.length - 1 - cIndex);
+                            let classes = "";
+
+                            if (row.type === 'product') {
+                                classes += "border-b-4 border-slate-800 text-purple-700 font-bold ";
+                                // Add minus sign left of the product
+                                if (cIndex === 0) {
+                                    els.push(
+                                        <div key={`minus-${rIndex}`} className="flex items-center justify-end text-3xl font-black text-purple-400 pr-2 step-transition" style={{ gridRow: gridRow, gridColumn: targetCol - 1 }}>
+                                            -
+                                        </div>
+                                    );
+                                }
+                            } else if (row.type === 'difference') {
+                                classes += "text-teal-700 font-bold ";
+                            }
+
+                            els.push(renderBox(char, gridRow, targetCol, classes, true));
+                        });
+
+                        // Render 'Brought Down' digit and arrow
+                        if (row.broughtDown) {
+                            const targetCol = START_COL + row.endCol + 1;
+                            els.push(renderBox(row.broughtDown, gridRow, targetCol, 'text-green-600 font-black bg-green-50 rounded', true));
+
+                            // Only render bouncing arrow on the current step's bring down
+                            if (arrowCol === row.endCol + 1 && rIndex === rows.length - 1) {
+                                els.push(
+                                    <div key={`arrow-${rIndex}`} className="flex items-center justify-center text-4xl text-green-500 animate-bounce absolute" style={{ gridRow: gridRow - 1, gridColumn: targetCol, height: '100%', top: '10px' }}>
+                                        ↓
+                                    </div>
+                                );
+                            }
+                        }
+
+                        return els;
+                    })}
+                </div>
+            );
+        };
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
